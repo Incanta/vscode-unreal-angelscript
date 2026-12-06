@@ -73,6 +73,16 @@ let unreal : Socket;
 
 const hostname = "127.0.0.1";
 let port : number = 27099;
+// Port chosen by the extension from the project's Saved/Angelscript/DebugServer.json (see
+// extension/src/projectDiscovery.ts). 0 = this project's editor isn't running: stay
+// disconnected rather than attach to another project's editor. undefined = not received yet.
+let portOverride : number | undefined = undefined;
+let configuredPort : number = 27099;
+
+function getEffectivePort() : number
+{
+    return portOverride !== undefined ? portOverride : configuredPort;
+}
 
 let ParseQueue : Array<scriptfiles.ASModule> = [];
 let ParseQueueIndex = 0;
@@ -163,7 +173,16 @@ function connect_unreal()
         unreal.removeAllListeners();
         unreal.write(buildDisconnect());
         unreal.destroy();
+        unreal = null;
+        unrealIsConnected = false;
     }
+
+    if (port <= 0)
+    {
+        // No editor for this project: stay disconnected until the extension sends a port.
+        return;
+    }
+
     unreal = new Socket;
 
     unreal.on("data", function(data : Buffer) {
@@ -378,7 +397,27 @@ function connect_unreal()
     });
 }
 
-connect_unreal();
+// Don't connect at startup: wait for the extension to say which port belongs to THIS
+// project's editor. Fall back to the configured port if it never does (older client).
+setTimeout(function()
+{
+    if (portOverride === undefined && unreal == null)
+    {
+        port = getEffectivePort();
+        connect_unreal();
+    }
+}, 5000);
+
+connection.onNotification("angelscript/setUnrealPort", function(newPort : number)
+{
+    portOverride = (typeof newPort === "number" && newPort > 0) ? newPort : 0;
+    let effective = getEffectivePort();
+    if (effective != port || (unreal == null && effective > 0))
+    {
+        port = effective;
+        connect_unreal();
+    }
+});
 
 // Create a simple text document manager. The text document manager
 // supports full document sync only
@@ -1374,9 +1413,10 @@ connection.onDidChangeConfiguration(function (change : DidChangeConfigurationPar
     if (dirtyDiagnostics)
         DirtyAllDiagnostics();
 
-    if (port != settings.unrealConnectionPort)
+    configuredPort = settings.unrealConnectionPort;
+    if (portOverride !== undefined && port != getEffectivePort())
     {
-        port = settings.unrealConnectionPort;
+        port = getEffectivePort();
 
         // If the port has changed, reconnect
         connect_unreal();

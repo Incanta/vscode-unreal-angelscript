@@ -13,6 +13,7 @@ import * as vscode from 'vscode';
 import { WorkspaceFolder, DebugConfiguration, ProviderResult, CancellationToken } from 'vscode';
 import { ASDebugSession } from './debug';
 import { DebuggerServer } from './debuggerServer';
+import { getEffectiveUnrealPort, getProjectRoots, watchEffectiveUnrealPort } from './projectDiscovery';
 import * as Net from 'net';
 import { ClientRequest } from 'http';
 
@@ -51,6 +52,15 @@ export function activate(context: ExtensionContext) {
     // Create the language client and start the client.
     let client = new LanguageClient('angelscriptLanguageServer', 'Angelscript Language Server', serverOptions, clientOptions)
     let started_client = client.start();
+
+    // Point the language server at THIS project's editor: the port it published in
+    // Saved/Angelscript/DebugServer.json (0 = not running, don't connect), unless the user set
+    // unrealConnectionPort explicitly. See projectDiscovery.ts.
+    started_client.then(() => {
+        context.subscriptions.push(watchEffectiveUnrealPort(port => {
+            client.sendNotification("angelscript/setUnrealPort", port);
+        }));
+    });
 
     client.onNotification(new NotificationType0("unreal-started"), () => {
         const config = vscode.workspace.getConfiguration("UnrealAngelscript");
@@ -237,8 +247,14 @@ export function activate(context: ExtensionContext) {
     });
     context.subscriptions.push(stopDebuggerServer);
 
-    // Optionally auto-start the server on activation if configured.
-    if (vscode.workspace.getConfiguration("UnrealAngelscript").get<boolean>("debuggerServer.autoStart", false)) {
+    // Auto-start the server on activation if configured. The default ("projects") starts it in
+    // any workspace with a .uproject, and the extension activates on workspaceContains:*.uproject,
+    // so a project's Tools/editor.ps1 can open the workspace and drive it with no manual step.
+    const autoStart = vscode.workspace.getConfiguration("UnrealAngelscript").get<string | boolean>("debuggerServer.autoStart", "projects");
+    const shouldAutoStart =
+        autoStart === true || autoStart === "always" ||
+        (autoStart === "projects" && getProjectRoots().length > 0);
+    if (shouldAutoStart) {
         debuggerServer.start().catch(e => {
             vscode.window.showErrorMessage("Failed to auto-start Angelscript debugger server: " + (e instanceof Error ? e.message : String(e)));
         });
@@ -501,6 +517,14 @@ class ASConfigurationProvider implements vscode.DebugConfigurationProvider {
         let port = config.port;
         let hostname = config.hostname;
 
+        if ((port === undefined || port <= 0) && hostname === undefined && getEffectiveUnrealPort() <= 0)
+        {
+            vscode.window.showWarningMessage(
+                "This project's Unreal editor isn't running (no live Saved/Angelscript/DebugServer.json), so there is nothing to attach the Angelscript debugger to. " +
+                "Start the editor, or set UnrealAngelscript.unrealConnectionPort to connect to a specific port.");
+            return undefined;
+        }
+
         // start port listener on launch of first debug session
         // or if the port changed
         if (!this._server || (this._server && (port != this._config.port || hostname != this._config.hostname))) {
@@ -516,8 +540,9 @@ class ASConfigurationProvider implements vscode.DebugConfigurationProvider {
                 }
                 else
                 {
-                    // Get the port from the workspace configuration
-                    session.port = vscode.workspace.getConfiguration("UnrealAngelscript").get("unrealConnectionPort");
+                    // This project's editor (discovery file), or the configured port.
+                    // Resolved per connection, so a restarted editor on a new port is picked up.
+                    session.port = getEffectiveUnrealPort();
                 }
 
                 if (hostname !== undefined)

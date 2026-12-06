@@ -21,7 +21,8 @@
     ],
     "activationEvents": [
         "onDebug",
-        "onLanguage:angelscript"
+        "onLanguage:angelscript",
+        "workspaceContains:*.uproject"
     ],
     "repository": {
         "type": "git",
@@ -524,9 +525,26 @@
                     "description": "Port the debugger REST API server listens on (localhost only). Used by the 'Angelscript: Start Debugger Server' command."
                 },
                 "UnrealAngelscript.debuggerServer.autoStart": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "Automatically start the debugger REST API server when the extension activates. Off by default."
+                    "type": [
+                        "string",
+                        "boolean"
+                    ],
+                    "enum": [
+                        "projects",
+                        "always",
+                        "never",
+                        true,
+                        false
+                    ],
+                    "enumDescriptions": [
+                        "Start it when the workspace contains an Unreal project (.uproject), so a project's Tools/editor.ps1 can drive the window as soon as it opens.",
+                        "Start it whenever the extension activates.",
+                        "Never start it automatically; use 'Angelscript: Start Debugger Server'.",
+                        "Same as 'always' (legacy).",
+                        "Same as 'never' (legacy)."
+                    ],
+                    "default": "projects",
+                    "description": "When to start the debugger REST API server automatically. The extension activates as soon as a workspace containing a .uproject opens."
                 },
                 "UnrealAngelscript.completion.dependencyRestrictions": {
                     "type": "array",

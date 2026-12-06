@@ -9,7 +9,11 @@
 
 import * as vscode from 'vscode';
 import * as http from 'http';
+import * as fs from 'fs';
+import * as path from 'path';
 import { URL } from 'url';
+import { AddressInfo } from 'net';
+import { DEBUGGER_SERVER_DISCOVERY_RELATIVE, getProjectRoots } from './projectDiscovery';
 
 const HOST = '127.0.0.1';
 
@@ -23,6 +27,10 @@ interface SessionInfo {
 
 export class DebuggerServer {
     private server?: http.Server;
+    // Port actually bound (the configured one, or an OS-assigned one when that was taken).
+    private boundPort = 0;
+    // Discovery files written for this window's project roots, removed again on stop.
+    private discoveryFiles: string[] = [];
     private disposables: vscode.Disposable[] = [];
 
     // Tracks every debug session VS Code currently knows about, keyed by session id.
@@ -65,7 +73,12 @@ export class DebuggerServer {
         return this.server !== undefined;
     }
 
+    /** The bound port while running, otherwise the configured (preferred) port. */
     public get port(): number {
+        return this.running ? this.boundPort : this.configuredPort;
+    }
+
+    private get configuredPort(): number {
         return vscode.workspace.getConfiguration("UnrealAngelscript").get<number>("debuggerServer.port", 20500);
     }
 
@@ -111,14 +124,25 @@ export class DebuggerServer {
             this.sessions.set(active.id, active);
         }
 
-        const port = this.port;
+        // Try the configured port first; if another VS Code window (another project) already
+        // owns it, take any free port. Scripts find it through the per-project discovery file.
+        return this.listen(this.configuredPort).catch((err: NodeJS.ErrnoException) => {
+            if (err && err.code === 'EADDRINUSE' && this.configuredPort !== 0) {
+                this.log(`Port ${this.configuredPort} is in use (another VS Code window?); using a free port instead.`);
+                return this.listen(0);
+            }
+            throw err;
+        });
+    }
 
+    private listen(port: number): Promise<number> {
         return new Promise<number>((resolve, reject) => {
             const server = http.createServer((req, res) => this.handleRequest(req, res));
+            let bound = false;
 
             server.on('error', (err: NodeJS.ErrnoException) => {
                 // Only surface startup errors via the promise; runtime errors are logged.
-                if (!this.server) {
+                if (!bound) {
                     reject(err);
                 } else {
                     console.error("Angelscript debugger server error:", err);
@@ -126,14 +150,58 @@ export class DebuggerServer {
             });
 
             server.listen(port, HOST, () => {
+                bound = true;
                 this.server = server;
+                this.boundPort = (server.address() as AddressInfo).port;
                 this.updateStatusBar();
-                const address = `http://${HOST}:${port}`;
+                const address = `http://${HOST}:${this.boundPort}`;
                 console.log(`Angelscript debugger server listening on ${address}`);
                 this.log(`Server listening on ${address}`);
-                resolve(port);
+                this.writeDiscoveryFiles();
+                resolve(this.boundPort);
             });
         });
+    }
+
+    /**
+     * Write <ProjectRoot>/Saved/AngelscriptDebugger/server.json for every Unreal project root in
+     * this window, so that project's Tools/editor.ps1 / editor.sh drives THIS window.
+     */
+    private writeDiscoveryFiles() {
+        this.removeDiscoveryFiles();
+        const payload = JSON.stringify({
+            port: this.boundPort,
+            pid: process.pid,
+            workspace: vscode.workspace.workspaceFile ? vscode.workspace.workspaceFile.fsPath : null,
+            folders: (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath),
+        }, null, 2);
+
+        for (const root of getProjectRoots()) {
+            const file = path.join(root, DEBUGGER_SERVER_DISCOVERY_RELATIVE);
+            try {
+                fs.mkdirSync(path.dirname(file), { recursive: true });
+                fs.writeFileSync(file, payload, 'utf8');
+                this.discoveryFiles.push(file);
+                this.log(`Wrote discovery file ${file}`);
+            } catch (e) {
+                this.log(`Failed to write discovery file ${file}: ${e instanceof Error ? e.message : String(e)}`);
+            }
+        }
+    }
+
+    /** Remove the discovery files this window wrote, unless another window has replaced them. */
+    private removeDiscoveryFiles() {
+        for (const file of this.discoveryFiles) {
+            try {
+                const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+                if (data.pid === process.pid && data.port === this.boundPort) {
+                    fs.unlinkSync(file);
+                }
+            } catch {
+                // Already gone or unreadable: nothing to clean up.
+            }
+        }
+        this.discoveryFiles = [];
     }
 
     public stop(): Promise<void> {
@@ -143,6 +211,7 @@ export class DebuggerServer {
         this.disposables = [];
         this.sessions.clear();
         this.stoppedSessions.clear();
+        this.removeDiscoveryFiles();
 
         return new Promise<void>(resolve => {
             if (!this.server) {
@@ -229,7 +298,7 @@ export class DebuggerServer {
         return {
             name: "Angelscript VS Code Debugger REST API",
             endpoints: {
-                "GET /state": "Current debugger state and list of active debug sessions.",
+                "GET /state": "Current debugger state, this window's workspace folders/project roots, and active debug sessions.",
                 "GET /configurations": "Launch configurations from all workspace folders.",
                 "POST /start": "Start a launch configuration. Body: { \"name\": string, \"folder\"?: string }.",
                 "POST /stop": "Stop debug sessions. Body: { \"sessionId\"?: string }. Omit sessionId to stop all.",
@@ -251,6 +320,12 @@ export class DebuggerServer {
         const active = vscode.debug.activeDebugSession;
 
         return {
+            // Identifies this window, so a project's script can check it reached the right one.
+            workspace: {
+                file: vscode.workspace.workspaceFile ? vscode.workspace.workspaceFile.fsPath : null,
+                folders: (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath),
+                projectRoots: getProjectRoots(),
+            },
             isDebugging: sessions.length > 0,
             activeSessionId: active ? active.id : null,
             sessions,

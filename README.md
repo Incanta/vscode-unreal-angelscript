@@ -37,15 +37,37 @@ studio code to pause execution and show the exception.
 
 ### Debugger REST API
 The extension can expose a small REST API that lets an external tool (such as
-an AI agent) inspect and control the VS Code debugger. It is **off by default**
-and binds to `localhost` only, with no authentication, so it is intended for
-local tooling.
+an AI agent) inspect and control the VS Code debugger. It binds to `localhost`
+only, with no authentication, so it is intended for local tooling.
 
-Start it with the **Angelscript: Start Debugger Server** command, and stop it
-with **Angelscript: Stop Debugger Server**. It also stops automatically when VS
-Code closes. The listen port defaults to `20500`
-(`UnrealAngelscript.debuggerServer.port`), and it can be started automatically
-on activation with `UnrealAngelscript.debuggerServer.autoStart`.
+By default it starts automatically in any workspace that contains an Unreal
+project (`.uproject`), and the extension activates as soon as such a workspace
+opens, without waiting for an `.as` file. So a script can open the project's
+`.code-workspace` with the `code` CLI and drive it with no manual step.
+`UnrealAngelscript.debuggerServer.autoStart` controls this: `"projects"`
+(default), `"always"`, or `"never"`.
+
+Start it by hand with the **Angelscript: Start Debugger Server** command, and
+stop it with **Angelscript: Stop Debugger Server**. It also stops automatically
+when VS Code closes. The listen port defaults to `20500`
+(`UnrealAngelscript.debuggerServer.port`).
+
+Several VS Code windows (one per Unreal project) can run the server at once: if
+the configured port is taken, the server takes any free port. Either way, it
+writes the port to `<Project>/Saved/AngelscriptDebugger/server.json` for every
+workspace folder that contains a `.uproject`, and removes it on stop. Tools
+should read the port from there, and check that `GET /state`'s
+`workspace.projectRoots` lists their project.
+
+### Multiple projects: which editor the extension connects to
+In a workspace with a `.uproject`, the language server and debugger connect to
+the port the project's own editor publishes in
+`<Project>/Saved/Angelscript/DebugServer.json` (written by the Incanta
+AngelscriptCode plugin, which moves off `27099` when another editor holds it).
+While that editor isn't running, the extension stays disconnected instead of
+attaching to another project's editor. Setting
+`UnrealAngelscript.unrealConnectionPort` explicitly turns this off and always
+uses that port. Workspaces without a `.uproject` keep the old behavior.
 
 Endpoints (all responses are JSON):
 
