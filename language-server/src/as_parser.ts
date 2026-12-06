@@ -2104,11 +2104,15 @@ function GenerateTypeInformation(scope : ASScope)
             dbfunc.isConstructor = true;
             scope.dbfunc = dbfunc;
 
+            if (constrdef.documentation)
+                dbfunc.documentation = typedb.FormatDocumentationComment(constrdef.documentation);
+            else if (scope.parentscope && scope.parentscope.dbtype)
+                dbfunc.documentation = scope.parentscope.dbtype.documentation;
+
             // Constructor gets added to the namespace as a global function instead
-            if (scope.parentscope)
+            if (scope.parentscope && scope.parentscope.dbtype)
             {
                 let namespace = scope.parentscope.getNamespace();
-                dbfunc.documentation = scope.parentscope.dbtype.documentation;
                 dbfunc.returnType = scope.parentscope.dbtype.name;
 
                 scope.module.globalSymbols.push(dbfunc);
@@ -4705,8 +4709,13 @@ function DetectNodeSymbols(scope : ASScope, statement : ASStatement, node : any,
                             }
                             else
                             {
-                                if (!scope.module.isEditingNode(statement, cls.className) && InitialParseDone)
-                                    AddUnknownSymbol(scope, statement, cls.className, false);
+                                // The access specifier might be referencing a module path, in which case we don't want to
+                                // highlight it in red
+                                if (cls.className.value.indexOf(".") == -1)
+                                {
+                                    if (!scope.module.isEditingNode(statement, cls.className) && InitialParseDone)
+                                        AddUnknownSymbol(scope, statement, cls.className, false);
+                                }
                             }
                         }
                     }
